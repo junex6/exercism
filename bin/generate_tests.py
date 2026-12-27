@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """
-Generates exercise test suites using an exercise's canonical-data.json
-(found in problem-specifications) and $exercise/.meta/template.j2.
-If either does not exist, generation will not be attempted.
+Generates exercise test suites using canonical-data.json from
+problem-specifications, or .meta/track-only-test-data.json for track-only exercises
+and the exercise's .meta/template.j2.
+
+Additional cases are loaded from .meta/additional-test-cases.json.
+A template and a primary data source are required.
+Canonical data requires .meta/tests.toml; local test data uses it when present.
 
 Usage:
     generate_tests.py           Generates tests for all exercises
@@ -17,8 +21,8 @@ import sys
 from githelp import Repo
 
 _py = sys.version_info
-if _py.major < 3 or (_py.major == 3 and _py.minor < 7):
-    print("Python version must be at least 3.7")
+if _py.major < 3 or (_py.major == 3 and _py.minor < 11):
+    print("Python version must be at least 3.11")
     sys.exit(1)
 
 import argparse
@@ -37,15 +41,8 @@ from string import punctuation, whitespace
 from subprocess import check_call
 from tempfile import NamedTemporaryFile
 from textwrap import wrap
+import tomllib
 from typing import Any, Dict, List, NoReturn, Union
-
-# Tomli was subsumed into Python 3.11.x, but was renamed to to tomllib.
-# This avoids ci failures for Python < 3.11.2.
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
-
 from jinja2 import Environment, FileSystemLoader, TemplateNotFound, UndefinedError
 from dateutil.parser import parse
 
@@ -230,23 +227,76 @@ def filter_test_cases(cases: List[TypeJSON], opts: TestsTOML) -> List[TypeJSON]:
     return filtered
 
 
-def load_canonical(exercise: str, spec_path: Path, test_opts: TestsTOML) -> TypeJSON:
+def load_test_data(exercise: Path, spec_path: Path) -> TypeJSON:
+    """Load canonical data, falling back to track-owned .meta/track-only-test-data.json.
+
+    Only a missing canonical file triggers the fallback. Invalid canonical
+    data or a missing canonical tests.toml must not silently select local data.
+    Local cases are all included when tests.toml is absent.
     """
-    Loads the canonical data for an exercise as a nested dictionary
-    """
-    full_path = spec_path / "exercises" / exercise / "canonical-data.json"
-    with full_path.open() as f:
-        spec = json.load(f)
-    spec["cases"] = filter_test_cases(spec["cases"], test_opts)
+
+    slug = exercise.name
+    meta_dir = exercise / ".meta"
+    canonical_path = spec_path / "exercises" / slug / "canonical-data.json"
+
+    try:
+        with canonical_path.open(encoding="utf-8") as f:
+            spec = json.load(f)
+    except FileNotFoundError:
+        local_path = meta_dir / "track-only-test-data.json"
+
+        with local_path.open(encoding="utf-8") as f:
+            spec = json.load(f)
+        is_local = True
+        data_source = local_path.as_posix()
+    else:
+        is_local = False
+        data_source = (
+         "https://github.com/exercism/problem-specifications/tree/main/"
+         f"exercises/{slug}/canonical-data.json"
+        )
+
+    try:
+        test_opts = TestsTOML.load(meta_dir / "tests.toml")
+    except FileNotFoundError:
+        if not is_local:
+            raise
+    else:
+        spec["cases"] = filter_test_cases(spec["cases"], test_opts)
+
+    spec.setdefault("exercise", slug)
     spec["properties"] = get_tested_properties(spec)
+    spec["test_data_source"] = data_source
+
+  # Local exercise slugs can differ from their Python solution module names.
+  # Preserve existing import behavior for canonical exercises.
+
+    if is_local:
+        config_path = meta_dir / "config.json"
+
+        if config_path.is_file():
+            with config_path.open(encoding="utf-8") as f:
+                config = json.load(f)
+            solution_files = config.get("files", {}).get("solution", [])
+
+            if len(solution_files) == 1:
+                solution_path = Path(solution_files[0])
+
+                if solution_path.suffix == ".py":
+                    spec["solution_module"] = ".".join(solution_path.with_suffix("").parts)
+            test_files = config.get("files", {}).get("test", [])
+
+            if len(test_files) == 1:
+                spec["test_file"] = test_files[0]
+
     return spec
 
 
 def load_additional_tests(exercise: Path) -> List[TypeJSON]:
     """
-    Loads additional tests from .meta/additional_tests.json
+    Loads additional tests from .meta/additional-test-cases.json
     """
-    full_path = exercise / ".meta/additional_tests.json"
+    full_path = exercise / ".meta/additional-test-cases.json"
     try:
         with full_path.open() as f:
             data = json.load(f)
@@ -337,12 +387,12 @@ def generate_exercise(env: Environment, spec_path: Path, exercise: Path, check: 
             sys.modules[plugins_name] = plugins_module
             plugins_spec.loader.exec_module(plugins_module)
         try:
-            test_opts = TestsTOML.load(meta_dir / "tests.toml")
-        except FileNotFoundError:
-            logger.error(f"{slug}: tests.toml not found; skipping.")
+            spec = load_test_data(exercise, spec_path)
+        except FileNotFoundError as e:
+            logger.debug(str(e))
+            logger.info(f'{slug}: test data or required tests.toml not found: skipping')
             return True
 
-        spec = load_canonical(slug, spec_path, test_opts)
         additional_tests = load_additional_tests(exercise)
         spec["additional_cases"] = additional_tests
         template_path = exercise.relative_to("exercises") / ".meta/template.j2"
@@ -352,8 +402,8 @@ def generate_exercise(env: Environment, spec_path: Path, exercise: Path, check: 
             template_path = PureWindowsPath(template_path).as_posix()
 
         template = env.get_template(str(template_path))
-        tests_path = exercise / f"{to_snake(slug)}_test.py"
-        spec["has_error_case"] = has_error_case(spec["cases"])
+        tests_path = exercise / spec.get("test_file", f"{to_snake(slug)}_test.py")
+        spec["has_error_case"] = has_error_case(spec["cases"] + additional_tests)
 
         if plugins_module is not None:
             spec[plugins_name] = plugins_module
@@ -376,7 +426,7 @@ def generate_exercise(env: Environment, spec_path: Path, exercise: Path, check: 
             logger.debug(f"{slug}: moving tmp file {tmpfile}->{tests_path}")
             shutil.move(tmpfile, tests_path)
             print(f"{slug} generated at {tests_path}")
-    except (TypeError, UndefinedError, SyntaxError) as e:
+    except (TypeError, UndefinedError, SyntaxError, json.JSONDecodeError, KeyError) as e:
         logger.debug(str(e))
         logger.error(f"{slug}: generation failed")
         return False
@@ -405,6 +455,7 @@ def generate(
         sys.exit(1)
     loader = FileSystemLoader(["config", "exercises"])
     env = Environment(loader=loader, keep_trailing_newline=True)
+    env.filters["python_literal"] = repr
     env.filters["to_snake"] = to_snake
     env.filters["camel_case"] = camel_case
     env.filters["wrap_overlong"] = wrap_overlong
@@ -412,6 +463,7 @@ def generate(
     env.filters["regex_find"] = regex_find
     env.filters["regex_split"] = regex_split
     env.filters["join_test_inputs"] = join_test_inputs
+    env.filters["pyrepr"] = repr
     env.filters["zip"] = zip
     env.filters["parse_datetime"] = parse_datetime
     env.filters["escape_invalid_escapes"] = escape_invalid_escapes

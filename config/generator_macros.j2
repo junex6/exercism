@@ -11,7 +11,7 @@
 
 {% macro canonical_ref() -%}
 # These tests are auto-generated with test data from:
-# https://github.com/exercism/problem-specifications/tree/main/exercises/{{ exercise }}/canonical-data.json
+# {{ test_data_source | default("https://github.com/exercism/problem-specifications/tree/main/exercises/" ~ exercise ~ "/canonical-data.json") }}
 # File last updated on {{ current_date }}
 {%- endmacro %}
 
@@ -19,7 +19,7 @@
 
 import unittest
 
-from {{ exercise | to_snake }} import ({% if imports -%}
+from {{ solution_module | default(exercise | to_snake) }} import ({% if imports -%}
 {% for name in imports -%}
     {{ name }},
 {% endfor %}
@@ -32,15 +32,51 @@ from {{ exercise | to_snake }} import ({% if imports -%}
 {%- endif %})
 {%- endmacro %}
 
-{% macro utility() -%}# Utility functions
-    def assertRaisesWithMessage(self, exception):
-        return self.assertRaisesRegex(exception, r".+")
-{%- endmacro %}
-
 {% macro empty_set(set, list, class_name) -%}
 {%- if list|length > 0 -%}
 {{ set }} = {{ class_name }}({{ list }})
 {%- else -%}
 {{ set }} = {{ class_name }}()
 {%- endif %}
+{%- endmacro %}
+
+{# render_case emits one class-level test method, as in the exercise templates. #}
+{% macro test_cases(cases, render_case, additional_cases=[], group_comments=false) -%}
+    {% for case in cases %}
+    {% if case.cases is defined %}{% if group_comments %}
+    # {{ case.description }}
+    {% endif %}
+{{ test_cases(case.cases, render_case, group_comments=group_comments) }}
+    {% else %}
+    {{ render_case(case) }}
+    {% endif %}
+    {% endfor %}
+    {% if additional_cases %}
+
+    # Additional tests for this track
+
+{{ test_cases(additional_cases, render_case, group_comments=group_comments) }}
+    {% endif %}
+{%- endmacro %}
+
+{# input_names lists positional argument keys in the function's signature order. #}
+{% macro simple_path(case, input_names, assert_is=false) -%}
+    def test_{{ case.description | to_snake }}(self):
+        self.assert{{ "Is" if assert_is else "Equal" }}(
+            {{ case.property | to_snake }}(
+                {% for name in input_names %}
+                {{ case.input[name] | python_literal }}{{ "," if not loop.last }}
+                {% endfor %}
+            ),
+            {{ case.expected | python_literal }}
+        )
+{%- endmacro %}
+
+
+{# invocation is Python code emitted by the exercise's test_call macro. #}
+{% macro assert_error(case, invocation, exception="ValueError", message=none) -%}
+with self.assertRaises({{ exception }}) as err:
+{{ invocation | trim | indent(4, true) }}
+self.assertEqual(type(err.exception), {{ exception }})
+self.assertEqual(err.exception.args[0], {{ (case.expected.error if message is none else message) | python_literal }})
 {%- endmacro %}
