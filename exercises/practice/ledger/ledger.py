@@ -1,299 +1,102 @@
 # -*- coding: utf-8 -*-
 from datetime import datetime
+from dataclasses import dataclass
 
 
+@dataclass(frozen=True)
 class LedgerEntry:
-    def __init__(self):
-        self.date = None
-        self.description = None
-        self.change = None
+    date: datetime
+    description: str
+    change: int # stored in cents
+
+@dataclass(frozen=True)
+class LocaleConfig:
+    headers: tuple[str, str, str]
+    date_format: str
+    thousands_sep: str
+    decimal_sep: str
+    negative_style: str # "parens" or "minus_after_symbol"
+
+CURRENCY_SYMBOLS = {
+    "USD": "$",
+    "EUR": "€",
+}
+
+LOCALE_CONFIG = {
+    "en_US": LocaleConfig(
+        headers=("Date", "Description", "Change"),
+        date_format="%m/%d/%Y",
+        thousands_sep=",",
+        decimal_sep=".",
+        negative_style="parens",
+    ),
+    "nl_NL": LocaleConfig(
+        headers=("Datum", "Omschrijving", "Verandering"),
+        date_format="%d-%m-%Y",
+        thousands_sep=".",
+        decimal_sep=",",
+        negative_style="minus_after_symbol",
+    ),
+}
+
+DATE_WIDTH = 10
+DESCRIPTION_WIDTH = 25
+CHANGE_WIDTH = 13
 
 
 def create_entry(date, description, change):
-    entry = LedgerEntry()
-    entry.date = datetime.strptime(date, '%Y-%m-%d')
-    entry.description = description
-    entry.change = change
-    return entry
+    return LedgerEntry(
+        date = datetime.strptime(date, "%Y-%m-%d"),
+        description = description,
+        change=change,
+    )
+
+
+def _format_description(description):
+    if len(description) > DESCRIPTION_WIDTH:
+        return f"{description[: DESCRIPTION_WIDTH - 3]}..."
+    return f"{description:<{DESCRIPTION_WIDTH}}"
+
+
+def _group_thousands(value, sep):
+    digits = str(value)
+    parts = []
+    for end in range(len(digits), 0, -3):
+        start = max(0, end - 3)
+        parts.append(digits[start:end])
+    return sep.join(reversed(parts))
+
+
+def _format_change(change, currency, config):
+    symbol = CURRENCY_SYMBOLS[currency]
+    is_negative = change < 0
+    abs_change = abs(change)
+    major = abs_change // 100
+    minor = f"{abs_change % 100:02d}"
+    major_str = _group_thousands(major, config.thousands_sep)
+
+    if config.negative_style == "parens":
+        prefix = "(" if is_negative else ""
+        suffix = ")" if is_negative else " "
+        formatted = f"{prefix}{symbol}{major_str}{config.decimal_sep}{minor}{suffix}"
+    else:
+        minus = "-" if is_negative else ""
+        formatted = f"{symbol} {minus}{major_str}{config.decimal_sep}{minor} "
+
+    return f"{formatted:>{CHANGE_WIDTH}}"
 
 
 def format_entries(currency, locale, entries):
-    if locale == 'en_US':
-        # Generate Header Row
-        table = 'Date'
-        for _ in range(7):
-            table += ' '
-        table += '| Description'
-        for _ in range(15):
-            table += ' '
-        table += '| Change'
-        for _ in range(7):
-            table += ' '
+    config = LOCALE_CONFIG[locale]
+    h_date, h_desc, h_change = config.headers
+    lines = [
+        f"{h_date:<{DATE_WIDTH}} | {h_desc:<{DESCRIPTION_WIDTH}} | {h_change:<{CHANGE_WIDTH}}"
+    ]
 
-        while len(entries) > 0:
-            table += '\n'
-
-            # Find next entry in order
-            min_entry_index = -1
-            for i in range(len(entries)):
-                entry = entries[i]
-                if min_entry_index < 0:
-                    min_entry_index = i
-                    continue
-                min_entry = entries[min_entry_index]
-                if entry.date < min_entry.date:
-                    min_entry_index = i
-                    continue
-                if (
-                    entry.date == min_entry.date and
-                    entry.change < min_entry.change
-                ):
-                    min_entry_index = i
-                    continue
-                if (
-                    entry.date == min_entry.date and
-                    entry.change == min_entry.change and
-                    entry.description < min_entry.description
-                ):
-                    min_entry_index = i
-                    continue
-            entry = entries[min_entry_index]
-            entries.pop(min_entry_index)
-
-            # Write entry date to table
-            month = entry.date.month
-            month = str(month)
-            if len(month) < 2:
-                month = '0' + month
-            date_str = month
-            date_str += '/'
-            day = entry.date.day
-            day = str(day)
-            if len(day) < 2:
-                day = '0' + day
-            date_str += day
-            date_str += '/'
-            year = entry.date.year
-            year = str(year)
-            while len(year) < 4:
-                year = '0' + year
-            date_str += year
-            table += date_str
-            table += ' | '
-
-            # Write entry description to table
-            # Truncate if necessary
-            if len(entry.description) > 25:
-                for i in range(22):
-                    table += entry.description[i]
-                table += '...'
-            else:
-                for i in range(25):
-                    if len(entry.description) > i:
-                        table += entry.description[i]
-                    else:
-                        table += ' '
-            table += ' | '
-
-            # Write entry change to table
-            if currency == 'USD':
-                change_str = ''
-                if entry.change < 0:
-                    change_str = '('
-                change_str += '$'
-                change_dollar = abs(int(entry.change / 100.0))
-                dollar_parts = []
-                while change_dollar > 0:
-                    dollar_parts.insert(0, str(change_dollar % 1000))
-                    change_dollar = change_dollar // 1000
-                if len(dollar_parts) == 0:
-                    change_str += '0'
-                else:
-                    while True:
-                        change_str += dollar_parts[0]
-                        dollar_parts.pop(0)
-                        if len(dollar_parts) == 0:
-                            break
-                        change_str += ','
-                change_str += '.'
-                change_cents = abs(entry.change) % 100
-                change_cents = str(change_cents)
-                if len(change_cents) < 2:
-                    change_cents = '0' + change_cents
-                change_str += change_cents
-                if entry.change < 0:
-                    change_str += ')'
-                else:
-                    change_str += ' '
-                while len(change_str) < 13:
-                    change_str = ' ' + change_str
-                table += change_str
-            elif currency == 'EUR':
-                change_str = ''
-                if entry.change < 0:
-                    change_str = '('
-                change_str += u'€'
-                change_euro = abs(int(entry.change / 100.0))
-                euro_parts = []
-                while change_euro > 0:
-                    euro_parts.insert(0, str(change_euro % 1000))
-                    change_euro = change_euro // 1000
-                if len(euro_parts) == 0:
-                    change_str += '0'
-                else:
-                    while True:
-                        change_str += euro_parts[0]
-                        euro_parts.pop(0)
-                        if len(euro_parts) == 0:
-                            break
-                        change_str += ','
-                change_str += '.'
-                change_cents = abs(entry.change) % 100
-                change_cents = str(change_cents)
-                if len(change_cents) < 2:
-                    change_cents = '0' + change_cents
-                change_str += change_cents
-                if entry.change < 0:
-                    change_str += ')'
-                else:
-                    change_str += ' '
-                while len(change_str) < 13:
-                    change_str = ' ' + change_str
-                table += change_str
-        return table
-    elif locale == 'nl_NL':
-        # Generate Header Row
-        table = 'Datum'
-        for _ in range(6):
-            table += ' '
-        table += '| Omschrijving'
-        for _ in range(14):
-            table += ' '
-        table += '| Verandering'
-        for _ in range(2):
-            table += ' '
-
-        while len(entries) > 0:
-            table += '\n'
-
-            # Find next entry in order
-            min_entry_index = -1
-            for i in range(len(entries)):
-                entry = entries[i]
-                if min_entry_index < 0:
-                    min_entry_index = i
-                    continue
-                min_entry = entries[min_entry_index]
-                if entry.date < min_entry.date:
-                    min_entry_index = i
-                    continue
-                if (
-                    entry.date == min_entry.date and
-                    entry.change < min_entry.change
-                ):
-                    min_entry_index = i
-                    continue
-                if (
-                    entry.date == min_entry.date and
-                    entry.change == min_entry.change and
-                    entry.description < min_entry.description
-                ):
-                    min_entry_index = i
-                    continue
-            entry = entries[min_entry_index]
-            entries.pop(min_entry_index)
-
-            # Write entry date to table
-            day = entry.date.day
-            day = str(day)
-            if len(day) < 2:
-                day = '0' + day
-            date_str = day
-            date_str += '-'
-            month = entry.date.month
-            month = str(month)
-            if len(month) < 2:
-                month = '0' + month
-            date_str += month
-            date_str += '-'
-            year = entry.date.year
-            year = str(year)
-            while len(year) < 4:
-                year = '0' + year
-            date_str += year
-            table += date_str
-            table += ' | '
-
-            # Write entry description to table
-            # Truncate if necessary
-            if len(entry.description) > 25:
-                for i in range(22):
-                    table += entry.description[i]
-                table += '...'
-            else:
-                for i in range(25):
-                    if len(entry.description) > i:
-                        table += entry.description[i]
-                    else:
-                        table += ' '
-            table += ' | '
-
-            # Write entry change to table
-            if currency == 'USD':
-                change_str = '$ '
-                if entry.change < 0:
-                    change_str += '-'
-                change_dollar = abs(int(entry.change / 100.0))
-                dollar_parts = []
-                while change_dollar > 0:
-                    dollar_parts.insert(0, str(change_dollar % 1000))
-                    change_dollar = change_dollar // 1000
-                if len(dollar_parts) == 0:
-                    change_str += '0'
-                else:
-                    while True:
-                        change_str += dollar_parts[0]
-                        dollar_parts.pop(0)
-                        if len(dollar_parts) == 0:
-                            break
-                        change_str += '.'
-                change_str += ','
-                change_cents = abs(entry.change) % 100
-                change_cents = str(change_cents)
-                if len(change_cents) < 2:
-                    change_cents = '0' + change_cents
-                change_str += change_cents
-                change_str += ' '
-                while len(change_str) < 13:
-                    change_str = ' ' + change_str
-                table += change_str
-            elif currency == 'EUR':
-                change_str = u'€ '
-                if entry.change < 0:
-                    change_str += '-'
-                change_euro = abs(int(entry.change / 100.0))
-                euro_parts = []
-                while change_euro > 0:
-                    euro_parts.insert(0, str(change_euro % 1000))
-                    change_euro = change_euro // 1000
-                if len(euro_parts) == 0:
-                    change_str += '0'
-                else:
-                    while True:
-                        change_str += euro_parts[0]
-                        euro_parts.pop(0)
-                        if len(euro_parts) == 0:
-                            break
-                        change_str += '.'
-                change_str += ','
-                change_cents = abs(entry.change) % 100
-                change_cents = str(change_cents)
-                if len(change_cents) < 2:
-                    change_cents = '0' + change_cents
-                change_str += change_cents
-                change_str += ' '
-                while len(change_str) < 13:
-                    change_str = ' ' + change_str
-                table += change_str
-        return table
-
+    ordered = sorted(entries, key=lambda e: (e.date, e.change, e.description))
+    for entry in ordered:
+        date_str = entry.date.strftime(config.date_format)
+        desc_str = _format_description(entry.description)
+        change_str = _format_change(entry.change, currency, config)
+        lines.append(f"{date_str} | {desc_str} | {change_str}")
+    return "\n".join(lines)
